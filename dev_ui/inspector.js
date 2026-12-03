@@ -151,6 +151,84 @@
             return res;
         }
 
+        function detectScruiType(ctrl) {
+            if (!ctrl) return "";
+            var sc = window.scrui;
+            if (sc) {
+                var known = ["cDropDown", "cCheckBox", "cTextEdit", "cButton", "cText", "cImage", "cScrollWin", "cRootWindow", "cWin", "cControlBase"];
+                for (var i = 0; i < known.length; i++) {
+                    var k = known[i];
+                    if (typeof sc[k] === "function" && (ctrl instanceof sc[k])) {
+                        return k;
+                    }
+                }
+            }
+            if (ctrl.constructor && ctrl.constructor.name) {
+                return String(ctrl.constructor.name);
+            }
+            return "cControlBase";
+        }
+
+        function formatControlHex(num) {
+            if (typeof num !== "number" || !isFinite(num) || num === 0) return "";
+            var u = num >>> 0;
+            return "0x" + ("00000000" + u.toString(16).toUpperCase()).slice(-8) + " (" + u + ")";
+        }
+
+        function collectScruiMeta(el) {
+            try {
+                var sc = window.scrui;
+                var cur = el;
+                var guard = 0;
+                var sourceAttr = "";
+                while (cur && cur.nodeType === 1 && guard < 8) {
+                    if (!sourceAttr && cur.getAttribute) {
+                        sourceAttr = cur.getAttribute("data-simoder-source") || cur.getAttribute("data-simoder-layout") || "";
+                    }
+                    var ctrl = cur.mControl || (sc && typeof sc.GetControlFromElement === "function" ? sc.GetControlFromElement(cur) : null);
+                    if (ctrl && !(sc && sc.cRootWindow && (ctrl instanceof sc.cRootWindow))) {
+                        var rawId = typeof ctrl.GetControlID === "function" ? ctrl.GetControlID() : ctrl.mControlID;
+                        var instId = ctrl.mInstanceID !== undefined ? ctrl.mInstanceID : null;
+                        var layoutPath = String(ctrl.mLayoutPath || ctrl.sLayoutPath || sourceAttr || "");
+                        var comment = String(ctrl.mComment || "");
+                        var selected = typeof ctrl.IsSelected === "function" ? !!ctrl.IsSelected() : (ctrl.mSelected !== undefined ? !!ctrl.mSelected : null);
+                        var btnState = ctrl.mState !== undefined ? String(ctrl.mState) : "";
+                        var styles = [];
+                        if (ctrl.mStyleList && typeof ctrl.mStyleList.length === "number") {
+                            for (var si = 0; si < ctrl.mStyleList.length && si < 12; si++) {
+                                if (ctrl.mStyleList[si]) styles.push(String(ctrl.mStyleList[si]));
+                            }
+                        }
+                        return {
+                            controlType: detectScruiType(ctrl),
+                            controlId: typeof rawId === "number" ? formatControlHex(rawId) : String(rawId || ""),
+                            instanceId: instId !== null && instId !== undefined ? String(instId) : "",
+                            layoutPath: layoutPath,
+                            comment: comment,
+                            buttonState: btnState,
+                            isSelected: selected,
+                            styleList: styles
+                        };
+                    }
+                    cur = cur.parentElement;
+                    guard += 1;
+                }
+                if (sourceAttr) {
+                    return {
+                        controlType: "layout-backed",
+                        controlId: "",
+                        instanceId: "",
+                        layoutPath: String(sourceAttr),
+                        comment: "",
+                        buttonState: "",
+                        isSelected: null,
+                        styleList: []
+                    };
+                }
+            } catch (_eScrui) {}
+            return null;
+        }
+
         function collectSimoderMeta(el) {
             var meta = {};
             try {
@@ -199,6 +277,7 @@
             var sel = buildSelector(el);
             var ancestors = buildAncestors(el);
             var simMeta = collectSimoderMeta(el);
+            var scruiMeta = collectScruiMeta(el);
 
             var md = [
                 "### Simoder UI Inspector Selection",
@@ -206,6 +285,9 @@
                 "- **Ancestors**: `" + ancestors.join(" > ") + "`",
                 "- **Rect**: `" + rect.x + ", " + rect.y + " (" + rect.width + "x" + rect.height + ")`"
             ];
+            if (scruiMeta) {
+                md.push("- **Scrui Control**: `" + JSON.stringify(scruiMeta) + "`");
+            }
             if (Object.keys(simMeta).length > 0) {
                 md.push("- **Simoder Metadata**: `" + JSON.stringify(simMeta) + "`");
             }
@@ -230,6 +312,7 @@
                 matchedCssRules: matched,
                 computedStyle: computed,
                 simoderMetadata: simMeta,
+                scruiControl: scruiMeta,
                 aiContextMarkdown: md.join("\n")
             };
         }
@@ -266,12 +349,12 @@
         }
 
         function ensureState() {
-            if (window.__simoderUiInspector && window.__simoderUiInspector.version === 16) {
+            if (window.__simoderUiInspector && window.__simoderUiInspector.version === 17) {
                 return window.__simoderUiInspector;
             }
             cleanupOldState();
             var st = {
-                version: 16,
+                version: 17,
                 panelOpen: false,
                 pickMode: false,
                 drag: null,
@@ -376,6 +459,10 @@
                 else if (typeof el.className === "string" && el.className.trim()) {
                     label += "." + el.className.trim().split(/\s+/)[0];
                 }
+                var scHover = collectScruiMeta(el);
+                if (scHover && scHover.controlType) {
+                    label = "[" + scHover.controlType + "] " + label;
+                }
                 label += " (" + Math.round(r.width) + "x" + Math.round(r.height) + ")";
                 st.tooltipEl.textContent = label;
                 st.tooltipEl.style.left = Math.max(4, Math.round(r.left)) + "px";
@@ -388,6 +475,19 @@
                 st.selectedData = serializeElement(el, true);
                 if (!st.selectedData || !st.bodyEl) return;
                 var d = st.selectedData;
+                var scruiHtml = "";
+                if (d.scruiControl) {
+                    var sc = d.scruiControl;
+                    scruiHtml = "<div style='margin-bottom:6px;color:#f8fafc;font-weight:bold;'>Scrui Control</div>" +
+                        "<div style='margin-bottom:8px;padding:6px;background:#0f172a;border-left:2px solid #22c55e;'>" +
+                        "<div style='color:#4ade80;font-weight:bold;'>" + escapeHtml(sc.controlType || "cControlBase") +
+                        (sc.controlId ? " — " + escapeHtml(sc.controlId) : "") + "</div>" +
+                        (sc.layoutPath ? "<div style='color:#cbd5e1;'>layout: <span style='color:#fde047;'>" + escapeHtml(sc.layoutPath) + "</span></div>" : "") +
+                        (sc.instanceId ? "<div style='color:#94a3b8;'>instanceID: " + escapeHtml(sc.instanceId) + (sc.buttonState ? " | state: " + escapeHtml(sc.buttonState) : "") + (sc.isSelected !== null ? " | selected: " + String(sc.isSelected) : "") + "</div>" : "") +
+                        (sc.comment ? "<div style='color:#94a3b8;'>comment: " + escapeHtml(sc.comment) + "</div>" : "") +
+                        (sc.styleList && sc.styleList.length > 0 ? "<div style='color:#7dd3fc;'>styles: " + escapeHtml(sc.styleList.join(", ")) + "</div>" : "") +
+                        "</div>";
+                }
                 var rulesHtml = "";
                 for (var i = 0; i < d.matchedCssRules.length && i < 12; i++) {
                     var mr = d.matchedCssRules[i];
@@ -398,6 +498,7 @@
                 st.bodyEl.innerHTML =
                     "<div style='color:#94a3b8;margin-bottom:6px;'>" + escapeHtml(d.ancestors.join(" > ")) + "</div>" +
                     "<div style='color:#38bdf8;font-weight:bold;margin-bottom:6px;'>" + escapeHtml(d.selector) + " (" + d.rect.width + "x" + d.rect.height + ")</div>" +
+                    scruiHtml +
                     "<div style='margin-bottom:6px;color:#f8fafc;font-weight:bold;'>Styles (Matched CSS)</div>" +
                     (rulesHtml || "<div style='color:#64748b;'>No matched rules</div>") +
                     "<div style='margin-top:8px;margin-bottom:4px;color:#f8fafc;font-weight:bold;'>outerHTML</div>" +
@@ -767,6 +868,17 @@
             });
         }
 
+        // @summary Map declared window commands to the existing inspector state transitions.
+        if (op === "window_command") {
+            if (args.command === "toggle_picker") {
+                args = { enabled: true, pickMode: !st.pickMode };
+            } else if (args.command === "toggle_panel") {
+                args = { enabled: !st.panelOpen, pickMode: false };
+            } else {
+                return JSON.stringify({ ok: false, error: "unknown window command" });
+            }
+            op = "toggle";
+        }
         if (op === "toggle") {
             if (typeof args.enabled === "boolean") {
                 st.panelOpen = args.enabled;
